@@ -1,0 +1,4 @@
+"Distance","Pseudo-F","R²","p-value"
+"Bray-Curtis","6.281","0.1160","0.001"
+"Weighted UniFrac","10.582","0.1812","0.001"
+"Unweighted UniFrac","1.522","0.0311","0.120"

@@ -1,0 +1,15 @@
+/*
+!/.gitignore
+!/README.md
+!/COD_IBS7048_HJJ_final_exam.Rmd
+!/data/
+!/figures/
+!/results/
+!/tables/
+*.docx
+*.doc
+*.html
+*.pdf
+.Rhistory
+.RData
+.DS_Store

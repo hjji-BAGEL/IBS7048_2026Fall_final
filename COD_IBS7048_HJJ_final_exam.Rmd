@@ -1,0 +1,757 @@
+---
+title: "IBS7048 Final exam"
+output: html_document
+---
+
+```{r Loading-packages}
+# Loading packages
+knitr::opts_chunk$set(message = FALSE, echo = TRUE)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(kableExtra)
+```
+
+```{r Settings}
+# Settings
+path_data <- "data"
+work <- tempfile("tables_")
+topic <- file.path(work, "Q1")
+dir.create(topic, recursive = TRUE, showWarnings = FALSE)
+dir.create("figures", showWarnings = FALSE)
+col_batch <- c(A = "#00796B", B = "#8041A3")
+shape_batch <- c(A = 16, B = 17)
+col_diet <- c(Control = "#3C5488", Fiber = "#E64B35")
+
+save_tab <- function(x, name, title) {
+  path <- file.path(topic, name)
+  write.csv(x, paste0(path, ".csv"), row.names = FALSE)
+  tab <- knitr::kable(x, format = "html", caption = title,
+                      col.names = ifelse(names(x) == "n", "<i>n</i>",
+                                         sub("^p-value$", "<i>p</i>-value", names(x))),
+                      escape = FALSE,
+                      align = c("l", rep("c", ncol(x) - 1))) %>%
+    kable_styling(full_width = FALSE, font_size = 17) %>%
+    row_spec(0, bold = TRUE, extra_css = "border-bottom:1px solid black;")
+  tab
+}
+```
+
+```{r Loading-data}
+# Loading data
+d <- readRDS(file.path(path_data, "exam_data.rds"))
+dna <- Biostrings::readDNAStringSet(file.path(path_data, "asv.fasta"))
+counts <- d$counts
+```
+
+```{r Q1-a1-Sample-and-ASV-IDs}
+# Q1-a1. Sample and ASV IDs
+ids <- list(count_samples = rownames(counts), metadata = rownames(d$metadata),
+            count_ASVs = colnames(counts), taxonomy = rownames(d$taxonomy),
+            FASTA = names(dna))
+check_id <- function(x) {
+  length(x) > 0 && !anyNA(x) && all(nzchar(x)) && !anyDuplicated(x)
+}
+stopifnot(all(vapply(ids, check_id, logical(1))),
+          setequal(ids$count_samples, ids$metadata),
+          setequal(ids$count_ASVs, ids$taxonomy),
+          setequal(ids$count_ASVs, ids$FASTA))
+data.frame(object = names(ids), n = lengths(ids),
+           duplicates = sapply(ids, function(x) sum(duplicated(x))), row.names = NULL)
+
+# Original count table order
+meta <- d$metadata[rownames(counts), , drop = FALSE]
+tax <- d$taxonomy[colnames(counts), , drop = FALSE]
+seqs <- dna[colnames(counts)]
+stopifnot(identical(rownames(counts), rownames(meta)),
+          identical(colnames(counts), rownames(tax)),
+          identical(colnames(counts), names(seqs)),
+          all(is.finite(counts)), all(counts >= 0), all(counts == floor(counts)),
+          all(rowSums(counts) > 0), !anyNA(tax$Family), all(nzchar(tax$Family)))
+meta <- meta %>%
+  mutate(mouse = rownames(counts), depth = rowSums(counts),
+         diet = factor(diet, levels = c("Control", "Fiber")),
+         batch = factor(batch, levels = c("A", "B")))
+stopifnot(!anyNA(meta$diet), !anyNA(meta$batch))
+tapply(meta$depth, meta$diet, median)
+dim(counts)
+range(meta$depth)
+max(meta$depth) / min(meta$depth)
+```
+
+```{r Q1-a2-Diet-and-batch}
+# Q1-a2. Diet and batch
+n_tab <- addmargins(table(meta$diet, meta$batch))
+batch_tab <- data.frame(Diet = c(levels(meta$diet), "Total"),
+                        "Batch A" = n_tab[, 1], "Batch B" = n_tab[, 2],
+                        Total = n_tab[, 3], check.names = FALSE, row.names = NULL)
+save_tab(batch_tab, "Table1_diet_by_batch", "Table 1. Number of mice by diet and extraction batch")
+```
+
+```{r Q1-a3-Read-depth}
+# Q1-a3. Read depth
+depth_tab <- meta %>%
+  group_by(batch, diet) %>%
+  summarise(n = n(), Min = min(depth), Median = median(depth),
+            Max = max(depth), .groups = "drop")
+save_tab(depth_tab, "Q1_depth", "Read depth by batch and diet")
+```
+
+```{r Q1-b-Family-composition}
+# Q1-b. Family composition
+# Family counts per mouse
+family_counts <- t(rowsum(t(counts), tax$Family))
+family_rel <- family_counts / meta$depth
+stopifnot(all(rowSums(family_counts) == meta$depth),
+          all(abs(rowSums(family_rel) - 1) < 1e-10))
+rank_tab <- tibble(Family = colnames(family_rel), mean_pct = 100 * colMeans(family_rel)) %>%
+  arrange(desc(mean_pct))
+top6 <- head(rank_tab$Family, 6)
+write.csv(rank_tab, file.path(topic, "Q1_family_ranking.csv"), row.names = FALSE)
+write.csv(family_rel, file.path(topic, "Q1_family_relative_abundance.csv"))
+knitr::kable(mutate(head(rank_tab, 6), Family = paste0("<i>", Family, "</i>")),
+             format = "html", escape = FALSE, digits = 2, caption = "Top six families by mean relative abundance (%)")
+# Mean relative abundance across mice
+c(top2_pct = sum(head(rank_tab$mean_pct, 2)),
+  top6_pct = sum(head(rank_tab$mean_pct, 6)))
+
+plot_data <- family_rel %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("mouse") %>%
+  pivot_longer(-mouse, names_to = "Family", values_to = "RA") %>%
+  mutate(Family = factor(if_else(Family %in% top6, Family, "Other"),
+                         levels = c(top6, "Other"))) %>%
+  group_by(mouse, Family) %>%
+  summarise(RA = sum(RA), .groups = "drop") %>%
+  left_join(meta, by = "mouse")
+stopifnot(n_distinct(plot_data$mouse) == nrow(counts),
+          all(abs(tapply(plot_data$RA, plot_data$mouse, sum) - 1) < 1e-10))
+write.csv(plot_data, file.path(topic, "Q1_plot_data.csv"), row.names = FALSE)
+```
+
+```{r Fig-1-Read-depth-and-family-composition}
+# Fig. 1. Read depth and family composition
+col_family <- setNames(c("#35648C", "#E18B54", "#4A9987", "#9A74AA",
+                         "#EBC65B", "#B45460", "#D9D9D9"), c(top6, "Other"))
+theme_q1 <- theme_classic(base_size = 17, base_family = "Times New Roman") +
+  theme(strip.background = element_blank(), strip.text = element_text(face = "bold"),
+        axis.text = element_text(colour = "black"), legend.position = "bottom",
+        plot.tag = element_text(face = "bold"), panel.spacing = grid::unit(12, "pt"))
+# Horizontal offsets for overlapping points
+spread_x <- function(y, group, gap, seed = 7048) {
+  set.seed(seed)
+  offset <- numeric(length(y))
+  for (idx in split(seq_along(y), group)) {
+    done <- integer()
+    for (i in idx[order(y[idx])]) {
+      near <- done[abs(y[done] - y[i]) < gap]
+      options <- seq(-0.26, 0.26, length.out = 101)
+      if (length(near)) {
+        free <- apply(abs(outer(options, offset[near], "-")), 1, min)
+        options <- options[free >= min(0.095, max(free))]
+      }
+      offset[i] <- options[sample.int(length(options), 1)]
+      done <- c(done, i)
+    }
+  }
+  offset
+}
+p1 <- ggplot(mutate(meta, dx = spread_x(depth, interaction(batch, diet), 1300)), aes(diet, depth, colour = diet)) +
+  geom_boxplot(width = 0.52, outlier.shape = NA) +
+  scale_shape_manual(values = shape_batch, guide = "none") +
+  geom_point(aes(x = as.numeric(diet) + dx, shape = batch),
+             size = 3.6, alpha = 0.88) +
+  facet_wrap(~batch, labeller = labeller(batch = function(x) paste("Batch", x))) +
+  scale_colour_manual(values = col_diet, guide = "none") +
+  scale_y_continuous(labels = scales::comma, limits = c(0, NA)) +
+  labs(x = NULL, y = "Reads per mouse") + theme_q1
+p2 <- ggplot(plot_data, aes(mouse, RA, fill = Family)) +
+  geom_col(width = 0.94, position = position_stack(reverse = TRUE)) +
+  facet_grid(~batch + diet, scales = "free_x", space = "free_x",
+             labeller = labeller(batch = function(x) paste("Batch", x))) +
+  scale_fill_manual(values = col_family, name = NULL,
+                    labels = function(x) as.expression(lapply(x, function(z)
+                      if (z == "Other") z else bquote(italic(.(z)))))) +
+  scale_y_continuous(labels = scales::percent, expand = c(0, 0)) +
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE)) +
+  labs(x = NULL, y = "Relative abundance") + theme_q1 +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 12),
+        legend.text = element_text(size = 14), panel.spacing.x = grid::unit(6, "pt"))
+p <- (p1 / p2) + plot_layout(heights = c(1, 1.12)) + plot_annotation(tag_levels = "A")
+ggsave("figures/Fig_1_Community_composition.svg", p, device = svglite::svglite,
+       width = 11, height = 9, bg = "white")
+```
+
+```{r Q2-a1-Richness-and-Shannon-diversity}
+# Q2-a1. Richness and Shannon diversity
+topic <- file.path(work, "Q2")
+dir.create(topic, recursive = TRUE, showWarnings = FALSE)
+
+stopifnot(identical(rownames(counts), meta$mouse))
+alpha <- meta %>%
+  mutate(richness = rowSums(counts > 0),
+         shannon = vegan::diversity(counts, index = "shannon", base = exp(1)))
+
+# Shannon check (nonzero proportions)
+h <- apply(counts, 1, function(x) {
+  p <- x[x > 0] / sum(x)
+  -sum(p * log(p))
+})
+stopifnot(all(abs(alpha$shannon - h) < 1e-10),
+          all(alpha$richness == vegan::specnumber(counts)),
+          all(complete.cases(alpha)))
+write.csv(alpha, file.path(topic, "Q2_alpha_by_mouse.csv"), row.names = FALSE)
+
+alpha_tab <- alpha %>%
+  group_by(diet) %>%
+  summarise(n = n(), across(c(richness, shannon),
+            list(mean = mean, sd = sd, median = median,
+                 q1 = ~ quantile(.x, 0.25, names = FALSE),
+                 q3 = ~ quantile(.x, 0.75, names = FALSE), iqr = IQR)), .groups = "drop")
+write.csv(alpha_tab, file.path(topic, "Q2_alpha_full.csv"), row.names = FALSE)
+tab2 <- alpha_tab %>%
+  transmute(Diet = diet, n,
+            Richness = sprintf("%.2f [%.2f, %.2f]", richness_median, richness_q1, richness_q3),
+            Shannon = sprintf("%.3f [%.3f, %.3f]", shannon_median, shannon_q1, shannon_q3))
+save_tab(tab2, "Table2_alpha_diversity", "Table 2. Alpha diversity by diet, median [first quartile, third quartile]")
+```
+
+```{r Fig-2-Alpha-diversity}
+# Fig. 2. Alpha diversity
+alpha_plot <- function(y, label) {
+  ggplot(mutate(alpha, dx = spread_x(.data[[y]], diet, diff(range(.data[[y]])) * 0.04)), aes(diet, .data[[y]], colour = diet)) +
+    geom_boxplot(width = 0.54, outlier.shape = NA, linewidth = 0.7) +
+    geom_point(aes(x = as.numeric(diet) + dx, shape = batch), size = 3.5, alpha = 0.88) +
+    scale_colour_manual(values = col_diet, guide = "none") +
+    scale_shape_manual(values = shape_batch) +
+    labs(x = NULL, y = label, shape = "Batch") + theme_q1
+}
+p1 <- alpha_plot("richness", "Observed ASV richness")
+p2 <- alpha_plot("shannon", "Shannon diversity (ln)")
+p <- ((p1 | p2) + plot_layout(guides = "collect") +
+        plot_annotation(tag_levels = "A")) & theme(legend.position = "bottom")
+ggsave("figures/Fig_2_Alpha_diversity.svg", p, device = svglite::svglite,
+       width = 10, height = 6.6, bg = "white")
+```
+
+```{r Q2-a2-Alpha-diversity-by-batch}
+# Q2-a2. Alpha diversity by batch
+batch_alpha <- alpha %>%
+  group_by(batch, diet) %>%
+  summarise(n = n(), mean_richness = mean(richness),
+            mean_shannon = mean(shannon), .groups = "drop")
+save_tab(batch_alpha, "Q2_alpha_by_batch", "Mean alpha diversity within each batch")
+
+# Most abundant ASV per mouse (%)
+dominance <- alpha %>%
+  mutate(top_pct = 100 * apply(counts, 1, max) / depth) %>%
+  group_by(diet) %>%
+  summarise(mean_top_pct = mean(top_pct), .groups = "drop")
+diff(dominance$mean_top_pct)
+# M24 and M48 (same richness, diet and batch)
+alpha %>%
+  mutate(top_pct = 100 * apply(counts, 1, max) / depth) %>%
+  filter(mouse %in% c("M24", "M48")) %>%
+  select(mouse, diet, batch, depth, richness, shannon, top_pct)
+save_tab(dominance, "Q2_top_ASV_share", "Mean share of the most abundant ASV per mouse (%)")
+```
+
+```{r Q2-b-Richness-models}
+# Q2-b. Richness models
+# Reference groups: Control and batch A
+fit1 <- lm(richness ~ diet, data = alpha)
+fit2 <- lm(richness ~ diet + batch + log2(depth), data = alpha)
+stopifnot(nobs(fit1) == nrow(counts), nobs(fit2) == nrow(counts),
+          identical(names(coef(fit2)), c("(Intercept)", "dietFiber", "batchB", "log2(depth)")),
+          abs(coef(fit1)["dietFiber"] - diff(alpha_tab$richness_mean)) < 1e-10)
+summary(fit1)
+summary(fit2)
+# Predicted richness (batch B, 10,000 reads)
+example2 <- data.frame(diet = c("Control", "Fiber"), batch = "B", depth = 10000)
+example2$predicted <- predict(fit2, newdata = example2)
+stopifnot(abs(diff(example2$predicted) - coef(fit2)["dietFiber"]) < 1e-10)
+example2
+stopifnot(all.equal(unname(resid(fit2)), unname(alpha$richness - fitted(fit2))))
+# Fiber - Control within each batch
+batch_alpha %>% select(batch, diet, mean_richness) %>%
+  pivot_wider(names_from = diet, values_from = mean_richness) %>%
+  mutate(Fiber_minus_Control = Fiber - Control)
+```
+
+```{r Q2-c-Model-estimates-and-residuals}
+# Q2-c. Model estimates and residuals
+coef_tab <- function(fit, model) {
+  x <- coef(summary(fit))
+  ci <- confint(fit, level = 0.95)
+  tibble(model, term = rownames(x), estimate = x[, 1], se = x[, 2],
+         t = x[, 3], p = x[, 4], lower = ci[, 1], upper = ci[, 2])
+}
+model_tab <- bind_rows(coef_tab(fit1, "Model 1"), coef_tab(fit2, "Model 2"))
+write.csv(model_tab, file.path(topic, "Q2_model_coefficients.csv"), row.names = FALSE)
+tab3 <- model_tab %>%
+  filter(term != "(Intercept)") %>%
+  transmute(Model = model, Term = recode(term, dietFiber = "Fiber", batchB = "Batch B"),
+            Estimate = sprintf("%.2f", estimate),
+            `95% CI` = sprintf("[%.2f, %.2f]", lower, upper),
+            `p-value` = if_else(p < 0.001, sprintf("%.5f", p), sprintf("%.3f", p)))
+save_tab(tab3, "Table3_richness_models", "Table 3. Linear models of observed ASV richness")
+
+diag_tab <- alpha %>%
+  transmute(mouse, fitted = fitted(fit2), residual = resid(fit2))
+write.csv(diag_tab, file.path(topic, "Q2_residuals.csv"), row.names = FALSE)
+
+# Sensitivity check without M29
+influence_tab <- diag_tab %>%
+  mutate(standardized = rstandard(fit2), studentized = rstudent(fit2),
+         leverage = hatvalues(fit2), cook = cooks.distance(fit2))
+write.csv(influence_tab, file.path(topic, "Q2_influence.csv"), row.names = FALSE)
+i <- which.max(abs(influence_tab$residual))
+fit_check <- update(fit2, data = alpha[-i, , drop = FALSE])
+check_tab <- bind_rows(coef_tab(fit2, "All mice"),
+                       coef_tab(fit_check, paste("Without", alpha$mouse[i]))) %>%
+  filter(term == "dietFiber")
+write.csv(check_tab, file.path(topic, "Q2_influence_check.csv"), row.names = FALSE)
+influence_tab[i, ]
+check_tab
+stopifnot(nobs(fit2) == nrow(counts))
+```
+
+```{r Fig-S1-Residuals-vs-fitted-richness}
+# Fig. S1. Residuals vs. fitted richness
+p <- ggplot(left_join(diag_tab, meta, by = "mouse"), aes(fitted, residual)) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "grey45") +
+  geom_point(aes(colour = diet, shape = batch), size = 3.3, alpha = 0.88) +
+  scale_colour_manual("Diet", values = col_diet) +
+  scale_shape_manual("Batch", values = shape_batch) +
+  geom_text(data = diag_tab[i, , drop = FALSE], aes(label = mouse),
+            hjust = -0.35, family = "Times New Roman", size = 4) +
+  scale_y_continuous(expand = expansion(mult = c(0.06, 0.13))) +
+  labs(x = "Fitted richness", y = "Residuals") + theme_q1
+ggsave("figures/Fig_S1_Residual_plot.svg", p, device = svglite::svglite,
+       width = 9, height = 5.6, bg = "white")
+```
+
+```{r Q3-a-ASV-alignment-and-NJ-tree}
+# Q3-a. ASV alignment and NJ tree
+topic <- file.path(work, "Q3")
+dir.create(topic, recursive = TRUE, showWarnings = FALSE)
+dir.create("results", showWarnings = FALSE)
+
+# ASVs in count table order
+stopifnot(identical(names(seqs), colnames(counts)))
+alignment <- DECIPHER::AlignSeqs(seqs, anchor = NA, processors = 1, verbose = FALSE)
+stopifnot(length(unique(Biostrings::width(alignment))) == 1,
+          identical(names(alignment), colnames(counts)))
+phang_align <- phangorn::phyDat(as(alignment, "matrix"), type = "DNA")
+dist_asv <- phangorn::dist.ml(phang_align, model = "JC69", exclude = "none")
+stopifnot(all(is.finite(dist_asv)))
+pair_dist <- as.matrix(dist_asv)
+pair_dist[lower.tri(pair_dist, diag = TRUE)] <- Inf
+closest <- which(pair_dist == min(pair_dist), arr.ind = TRUE)
+data.frame(first = rownames(pair_dist)[closest[, 1]], second = colnames(pair_dist)[closest[, 2]], distance = min(pair_dist))
+tree_NJ <- phangorn::NJ(dist_asv)
+write.csv(as.matrix(dist_asv), file.path(topic, "Q3_JC69.csv"))
+
+# Branch lengths before rooting
+edge_tab <- data.frame(parent = tree_NJ$edge[, 1], child = tree_NJ$edge[, 2],
+                       original = tree_NJ$edge.length)
+stopifnot(all(is.finite(edge_tab$original)))
+neg <- which(edge_tab$original < 0)
+tree_NJ$edge.length[neg] <- 0
+edge_tab$corrected <- tree_NJ$edge.length
+write.csv(edge_tab, file.path(topic, "Q3_NJ_branches.csv"), row.names = FALSE)
+edge_tab[neg, ]
+tree_root <- phangorn::midpoint(tree_NJ)
+```
+
+```{r Q3-b-Midpoint-rooted-tree-and-Newick-file}
+# Q3-b. Midpoint-rooted tree and Newick file
+check_tree <- function(tree) {
+  stopifnot(ape::is.rooted(tree),
+            length(tree$edge.length) == nrow(tree$edge),
+            all(is.finite(tree$edge.length)), all(tree$edge.length >= 0),
+            !anyDuplicated(tree$tip.label),
+            identical(sort(tree$tip.label), sort(colnames(counts))))
+  TRUE
+}
+check_tree(tree_root)
+tree_file <- "results/ASV_rooted_tree.nwk"
+ape::write.tree(tree_root, file = tree_file, digits = 16)
+tree_read <- ape::read.tree(tree_file)
+check_tree(tree_read)
+stopifnot(isTRUE(all.equal(ape::cophenetic.phylo(tree_root),
+                           ape::cophenetic.phylo(tree_read)[tree_root$tip.label, tree_root$tip.label])))
+ps_tree <- phyloseq::phyloseq(phyloseq::otu_table(counts, taxa_are_rows = FALSE),
+                              phyloseq::phy_tree(tree_read))
+stopifnot(phyloseq::ntaxa(ps_tree) == ncol(counts),
+          phyloseq::nsamples(ps_tree) == nrow(counts))
+tree_tab <- data.frame(Check = c("ASVs", "Alignment columns", "Negative NJ branches",
+                                  "Minimum NJ length", "Rooted", "Finite branch lengths",
+                                  "Nonnegative lengths", "Unique matching IDs", "ASVs in phyloseq"),
+                       Result = c(as.character(ncol(counts)), ncol(as.matrix(alignment)), length(neg),
+                                  sprintf("%.8f", min(edge_tab$original)), ape::is.rooted(tree_read),
+                                  all(is.finite(tree_read$edge.length)), all(tree_read$edge.length >= 0),
+                                  check_tree(tree_read), phyloseq::ntaxa(ps_tree)))
+save_tab(tree_tab, "Q3_tree_validation", "Tree validation before and after Newick export")
+```
+
+```{r Fig-3-ASV-tree-by-phylum}
+# Fig. 3. ASV tree by phylum
+# Phylum by ASV ID
+col_phylum <- c(Actinobacteriota = "#9A4277", Bacteroidota = "#087864",
+                Firmicutes = "#264988", Proteobacteria = "#B54C0A",
+                Verrucomicrobiota = "#7251AA")
+tip_tab <- data.frame(ASV = tree_read$tip.label,
+                      Phylum = tax[tree_read$tip.label, "Phylum"])
+stopifnot(all(tip_tab$Phylum %in% names(col_phylum)))
+write.csv(tip_tab, file.path(topic, "Q3_tip_phylum.csv"), row.names = FALSE)
+range(Biostrings::width(seqs))
+tip_tab %>% count(Phylum) %>%
+  mutate(Phylum = paste0("<i>", Phylum, "</i>")) %>%
+  knitr::kable(format = "html", escape = FALSE, col.names = c("Phylum", "<i>n</i>"),
+               caption = "ASV counts by phylum")
+
+plot_asv_tree <- function(tree) {
+  old <- par(mar = rep(0.25, 4), family = "Times New Roman")
+  on.exit(par(old))
+  ape::plot.phylo(tree, tip.color = col_phylum[tip_tab$Phylum],
+                  edge.color = "#39414B", edge.width = 1.25,
+                  font = 2, cex = 0.78, label.offset = 0.003,
+                  x.lim = c(-0.004, 0.302), y.lim = c(-6, 65),
+                  no.margin = FALSE)
+  segments(0.004, -0.8, 0.054, -0.8, lwd = 2)
+  segments(c(0.004, 0.054), -1.1, c(0.004, 0.054), -0.5)
+  text(0.060, -0.8, "0.05 substitutions per site", adj = 0, cex = 0.89)
+  legend("bottom", legend = names(col_phylum), text.font = 3, col = col_phylum, pch = 16,
+         ncol = 3, bty = "n", cex = 0.92, y.intersp = 1.05)
+}
+svglite::svglite("figures/Fig_3_Phylogenetic_tree.svg", width = 7, height = 8.2)
+plot_asv_tree(tree_read)
+invisible(dev.off())
+```
+
+```{r Q4-a-Bray-Curtis-and-UniFrac}
+# Q4-a. Bray-Curtis and UniFrac
+topic <- file.path(work, "Q4")
+dir.create(topic, recursive = TRUE, showWarnings = FALSE)
+write_q4 <- function(x, name, ids = FALSE) {
+  write.csv(x, file.path(topic, paste0("Q4_", name, ".csv")), row.names = ids)
+}
+stopifnot(identical(counts, d$counts), identical(rownames(counts), meta$mouse),
+          all(meta$depth == rowSums(counts)))
+rel <- counts / rowSums(counts)
+stopifnot(all(abs(rowSums(rel) - 1) < 1e-10))
+dist4 <- list(Bray = vegan::vegdist(rel, method = "bray"),
+              Weighted = phyloseq::UniFrac(ps_tree, weighted = TRUE, normalized = TRUE),
+              Unweighted = phyloseq::UniFrac(ps_tree, weighted = FALSE))
+labels4 <- c(Bray = "Bray-Curtis", Weighted = "Weighted UniFrac",
+             Unweighted = "Unweighted UniFrac", Rare = "Rarefied unweighted UniFrac")
+
+# Metadata in distance matrix order
+match_meta <- function(dm, key) {
+  x <- as.matrix(dm)
+  m <- meta[rownames(x), , drop = FALSE]
+  stopifnot(isSymmetric(x), all(diag(x) == 0), all(is.finite(x)), all(x >= 0),
+            nrow(x) == nrow(meta), !anyDuplicated(rownames(x)),
+            identical(rownames(x), m$mouse), setequal(m$mouse, meta$mouse))
+  write_q4(x, paste0(key, "_distance"), TRUE)
+  m
+}
+# Presence: at least one read
+make_ps <- function(x) {
+  ps <- phyloseq::phyloseq(phyloseq::otu_table(x, taxa_are_rows = FALSE),
+                           phyloseq::phy_tree(tree_read))
+  stopifnot(phyloseq::ntaxa(ps) == ncol(counts), phyloseq::nsamples(ps) == nrow(counts))
+  ps
+}
+binary_dm <- phyloseq::UniFrac(make_ps(1L * (counts >= 1)), weighted = FALSE)
+stopifnot(isTRUE(all.equal(as.matrix(binary_dm), as.matrix(dist4$Unweighted))))
+```
+
+```{r Q4-b-PCoA}
+# Q4-b. PCoA
+# Lingoes correction for PCoA only
+ordination <- function(key) {
+  dm <- dist4[[key]]
+  m <- match_meta(dm, key)
+  raw <- vegan::wcmdscale(dm, eig = TRUE)
+  neg <- raw$eig < -1e-10
+  fit <- if (any(neg)) vegan::wcmdscale(dm, eig = TRUE, add = "lingoes") else raw
+  pct <- 100 * fit$eig[1:2] / sum(fit$eig[fit$eig > 0])
+  stopifnot(identical(rownames(fit$points), m$mouse), min(fit$eig) >= -1e-10)
+  coords <- data.frame(m, PCoA1 = fit$points[, 1], PCoA2 = fit$points[, 2])
+  write_q4(coords, paste0(key, "_scores"))
+  write_q4(data.frame(raw = raw$eig), paste0(key, "_raw_eigenvalues"))
+  write_q4(data.frame(plotted = fit$eig), paste0(key, "_plot_eigenvalues"))
+  list(data = coords, pct = pct,
+       stats = data.frame(distance = labels4[[key]], n_negative = sum(neg),
+                          min_eig = min(raw$eig), constant = if (any(neg)) fit$ac else 0,
+                          axis1 = pct[1], axis2 = pct[2]))
+}
+ord4 <- lapply(names(dist4), ordination)
+names(ord4) <- names(dist4)
+eig4 <- bind_rows(lapply(ord4, function(x) x$stats))
+write_q4(eig4, "PCoA_summary")
+# PCoA 1 by diet and batch
+axis_tab <- ord4$Weighted$data %>%
+  group_by(batch, diet) %>%
+  summarise(n = n(), mean_axis1 = mean(PCoA1), .groups = "drop")
+write_q4(axis_tab, "Weighted_axis1_by_batch")
+# Absolute difference between group means
+axis_gap <- axis_tab %>%
+  group_by(batch) %>%
+  summarise(gap = abs(mean_axis1[diet == "Fiber"] - mean_axis1[diet == "Control"]))
+write_q4(axis_gap, "Weighted_axis1_gap")
+axis_gap
+axis_tab
+eig4
+```
+
+```{r Fig-4-Beta-diversity}
+# Fig. 4. Beta diversity
+panel4 <- function(key) {
+  x <- ord4[[key]]
+  ggplot(x$data, aes(PCoA1, PCoA2, colour = diet, shape = batch)) +
+    geom_point(size = 3.8, alpha = 0.88) +
+    scale_colour_manual(values = col_diet) +
+    scale_shape_manual(values = shape_batch) +
+    coord_equal() +
+    labs(title = labels4[[key]], colour = "Diet", shape = "Batch",
+         x = sprintf("PCoA 1 (%.1f%%)", x$pct[1]),
+         y = sprintf("PCoA 2 (%.1f%%)", x$pct[2])) +
+    theme_q1 + theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+}
+p <- (wrap_plots(c(lapply(names(dist4), panel4), list(guide_area())), ncol = 2, guides = "collect") +
+        plot_annotation(tag_levels = "A")) & theme(legend.position = "right", legend.key.height = grid::unit(0.38, "in"))
+ggsave("figures/Fig_4_Beta_diversity.svg", p, device = svglite::svglite,
+       width = 11, height = 8.3, bg = "white")
+```
+
+```{r Q4-c-Sequential-PERMANOVA}
+# Q4-c. Sequential PERMANOVA
+diet_test <- function(key, dm) {
+  m <- match_meta(dm, key)
+  # Permutations within batch
+  set.seed(7048)
+  fit <- vegan::adonis2(dm ~ batch + log2(depth) + diet, data = m,
+                        by = "terms", permutations = 999, strata = m$batch)
+  write_q4(as.data.frame(fit), paste0(key, "_adonis2"), TRUE)
+  data.frame(Distance = labels4[[key]], F = fit["diet", "F"],
+             R2 = fit["diet", "R2"], p = fit["diet", "Pr(>F)"])
+}
+diet4 <- bind_rows(lapply(names(dist4), function(k) diet_test(k, dist4[[k]])))
+write_q4(diet4, "diet_effects")
+with(diet4, R2[Distance == "Weighted UniFrac"] / R2[Distance == "Unweighted UniFrac"])
+format4 <- function(tab) {
+  tab %>% transmute(Distance, `Pseudo-F` = sprintf("%.3f", F),
+                    `R²` = sprintf("%.4f", R2), `p-value` = sprintf("%.3f", p))
+}
+save_tab(format4(diet4), "Table4_PERMANOVA", "Table 4. Diet term after batch and log₂(read depth)")
+```
+
+```{r Q4-d-Weighted-UniFrac-dispersion}
+# Q4-d. Weighted UniFrac dispersion
+m4 <- match_meta(dist4$Weighted, "Weighted")
+bd <- vegan::betadisper(dist4$Weighted, m4$diet, type = "median")
+set.seed(7048)
+bd_test <- vegan::permutest(bd, permutations = 999)
+write_q4(as.data.frame(bd_test$tab), "dispersion_test", TRUE)
+write_q4(data.frame(mouse = m4$mouse, diet = m4$diet, distance = bd$distances),
+         "dispersion_by_mouse")
+spread_tab <- data.frame(diet = m4$diet, distance = bd$distances) %>%
+  group_by(diet) %>%
+  summarise(mean_distance = mean(distance), .groups = "drop")
+write_q4(spread_tab, "dispersion_summary")
+spread_tab
+bd_test
+```
+
+```{r Q4-e-Subsampling}
+# Q4-e. Subsampling
+original <- d$counts
+min_depth <- min(rowSums(original))
+set.seed(7048)
+rare <- vegan::rrarefy(original, sample = min_depth)
+stopifnot(identical(dimnames(original), dimnames(rare)), all(rare <= original),
+          all(rowSums(rare) == min_depth), all(meta$depth == rowSums(original)))
+write_q4(rare, "rarefied_counts", TRUE)
+loss_tab <- data.frame(mouse = rownames(original), original = rowSums(original > 0),
+                       subsampled = rowSums(rare > 0)) %>%
+  mutate(lost = original - subsampled)
+write_q4(loss_tab, "ASVs_lost")
+summary(loss_tab$lost)
+dm_rare <- phyloseq::UniFrac(make_ps(rare), weighted = FALSE)
+rare4 <- bind_rows(diet4[3, ], diet_test("Rare", dm_rare))
+write_q4(rare4, "sensitivity")
+save_tab(format4(rare4), "Table5_unweighted_UniFrac_rarefaction", "Table 5. Unweighted UniFrac before and after subsampling")
+```
+
+```{r Q4-f-Two-ASVs}
+# Q4-f. Two ASVs
+toy <- rbind(c(A = 0.9, B = 0.1), c(A = 0.1, B = 0.9))
+rownames(toy) <- c("sample1", "sample2")
+bray <- sum(abs(toy[1, ] - toy[2, ])) / sum(toy)
+stopifnot(all(toy > 0), isTRUE(all.equal(bray, 0.8)))
+toy_tree <- ape::read.tree(text = "(A:1,B:1);")
+toy_ps <- phyloseq::phyloseq(phyloseq::otu_table(10 * toy, taxa_are_rows = FALSE),
+                             phyloseq::phy_tree(toy_tree))
+toy_u <- as.numeric(phyloseq::UniFrac(toy_ps, weighted = FALSE))
+stopifnot(toy_u == 0)
+c(Bray_Curtis = bray, Unweighted_UniFrac = toy_u)
+```
+
+```{r Q5-a-Family-counts-and-CLR}
+# Q5-a. Family counts and CLR
+topic <- file.path(work, "Q5")
+dir.create(topic, recursive = TRUE, showWarnings = FALSE)
+
+# Original counts, all 17 families
+x5 <- d$counts
+fam5 <- d$taxonomy[colnames(x5), "Family"]
+stopifnot(!anyNA(fam5), identical(rownames(x5), meta$mouse))
+count5 <- t(rowsum(t(x5), group = fam5))
+stopifnot(identical(count5, family_counts), all(rowSums(count5) == meta$depth))
+
+# Pseudocount of 0.5 per family
+log5 <- log(count5 + 0.5)
+# Geometric mean per mouse
+gm5 <- exp(rowMeans(log5))
+stopifnot(isTRUE(all.equal(gm5, apply(count5 + 0.5, 1, prod)^(1 / ncol(count5)))))
+clr5 <- sweep(log5, 1, rowMeans(log5), "-")
+stopifnot(all(is.finite(clr5)), max(abs(rowMeans(clr5))) < 1e-10,
+          max(abs(exp(clr5) - (count5 + 0.5) / gm5)) < 1e-10)
+write.csv(count5, file.path(topic, "Q5_family_counts.csv"))
+write.csv(clr5, file.path(topic, "Q5_family_CLR.csv"))
+zero5 <- tibble(Family = colnames(count5), zeros = colSums(count5 == 0))
+write.csv(zero5, file.path(topic, "Q5_zero_counts.csv"), row.names = FALSE)
+max(zero5$zeros)
+```
+
+```{r Q5-b-Family-models-and-BH-correction}
+# Q5-b. Family models and BH correction
+stopifnot(identical(levels(meta$diet), c("Control", "Fiber")),
+          identical(levels(meta$batch), c("A", "B")))
+fit_family <- function(family) {
+  dat <- meta
+  dat$CLR <- clr5[, family]
+  fit <- lm(CLR ~ diet + batch + log2(depth), data = dat)
+  stopifnot(nobs(fit) == nrow(count5), fit$rank == 4)
+  coef_tab(fit, family) %>%
+    filter(term == "dietFiber") %>%
+    transmute(Family = model, beta = estimate, lower, upper, se, t, p)
+}
+da5 <- bind_rows(lapply(colnames(clr5), fit_family)) %>%
+  mutate(q = p.adjust(p, method = "BH"), ratio = exp(beta),
+         significant = q < 0.05) %>%
+  arrange(q, p)
+stopifnot(nrow(da5) == ncol(count5), !anyNA(da5), abs(sum(da5$beta)) < 1e-9)
+write.csv(da5, file.path(topic, "Q5_DA_results.csv"), row.names = FALSE)
+sum(da5$significant)
+
+fmt5 <- function(x) ifelse(x < 0.001, sprintf("%.3g", x), sprintf("%.4f", x))
+tab5 <- da5 %>%
+  transmute(Family, `Fiber β` = sprintf("%.3f", beta),
+            `95% CI` = sprintf("[%.3f, %.3f]", lower, upper),
+            `Raw p` = fmt5(p), `BH q` = fmt5(q))
+write.csv(tab5, file.path(topic, "Table6_family_differential_abundance.csv"), row.names = FALSE)
+html5 <- knitr::kable(tab5, format = "html", escape = FALSE, align = "lcccc",
+                      col.names = c("Family", "Fiber β", "95% CI", "Raw <i>p</i>", "BH <i>q</i>"),
+                      caption = "Table 6. Adjusted Fiber coefficients across all families") %>%
+  kable_styling(full_width = FALSE, font_size = 17) %>%
+  column_spec(1, italic = TRUE) %>%
+  row_spec(1:nrow(tab5), extra_css = "padding:7px 12px;") %>%
+  row_spec(0, bold = TRUE, extra_css = "border-bottom:1px solid black;")
+html5
+```
+
+```{r Q5-c-Family-with-the-smallest-q}
+# Q5-c. Family with the smallest q
+best5 <- da5$Family[1]
+box5 <- meta %>%
+  mutate(CLR = clr5[, best5], geometric_mean = gm5, family_count = count5[, best5])
+write.csv(box5, file.path(topic, "Q5_top_family_by_mouse.csv"), row.names = FALSE)
+summary5 <- box5 %>%
+  group_by(diet, batch) %>%
+  summarise(n = n(), median_CLR = median(CLR), .groups = "drop")
+save_tab(summary5, "Q5_top_family_summary", paste0("Median CLR of <i>", best5, "</i> by diet and batch"))
+# Adjusted ratios and 95% CI
+ratio5 <- da5 %>%
+  filter(significant) %>%
+  transmute(Family, ratio, lower = exp(lower), upper = exp(upper))
+write.csv(ratio5, file.path(topic, "Q5_relative_ratios.csv"), row.names = FALSE)
+ratio5 %>% mutate(Family = paste0("<i>", Family, "</i>")) %>%
+  knitr::kable(format = "html", escape = FALSE, digits = 3,
+               caption = "Adjusted ratios relative to the within-mouse geometric mean")
+```
+
+```{r Fig-5-Differential-abundance}
+# Fig. 5. Differential abundance
+vol5 <- da5 %>%
+  mutate(score = -log10(q),
+         group = case_when(!significant ~ "Other", beta > 0 ~ "Higher", TRUE ~ "Lower"))
+p1 <- ggplot(vol5, aes(beta, score)) +
+  geom_vline(xintercept = 0, linetype = 2, colour = "grey50") +
+  geom_hline(yintercept = -log10(0.05), linetype = 2, colour = "grey50") +
+  geom_point(aes(colour = group), size = 3.8, alpha = 0.9) +
+  scale_colour_manual(values = c(Higher = col_diet[["Fiber"]], Lower = col_diet[["Control"]], Other = "grey45"),
+                      guide = "none") +
+  geom_text(data = filter(vol5, significant),
+            aes(label = Family, hjust = ifelse(beta > 0, 1, 0)),
+            nudge_y = 0.42, family = "Times New Roman", fontface = "italic", size = 5.1) +
+  scale_y_continuous(limits = c(0, max(vol5$score) + 0.85)) +
+  labs(x = expression("Fiber coefficient (" * beta * ")"), y = expression(-log[10](italic(q)))) +
+  theme_q1
+p2 <- ggplot(mutate(box5, dx = spread_x(CLR, diet, 0.17)), aes(diet, CLR)) +
+  geom_boxplot(aes(fill = diet), outlier.shape = NA, width = 0.55, alpha = 0.19) +
+  scale_fill_manual(values = col_diet, guide = "none") +
+  geom_point(aes(x = as.numeric(diet) + dx, colour = batch, shape = batch), size = 3.7, alpha = 0.92) +
+  scale_colour_manual(values = col_batch) +
+  scale_shape_manual("Batch", values = shape_batch) +
+  labs(title = best5, x = NULL, y = "CLR", colour = "Batch") + theme_q1 +
+  theme(plot.title = element_text(face = "italic", hjust = 0.5))
+p <- (p1 | p2) + plot_layout(widths = c(1.22, 1)) + plot_annotation(tag_levels = "A")
+ggsave("figures/Fig_5_Differential_abundance.svg", p, device = svglite::svglite,
+       width = 11.5, height = 7.8, bg = "white")
+```
+
+```{r Q6-b-Relative-bacterial-load}
+# Q6-b. Relative bacterial load
+# Control load = 1
+fraction6 <- c(Control = 0.10, Fiber = 0.15)
+load6 <- c(Control = 1, Fiber = 0.5)
+cells6 <- fraction6 * load6
+ratio6 <- cells6[["Fiber"]] / cells6[["Control"]]
+stopifnot(isTRUE(all.equal(ratio6, 0.75)))
+c(Fiber_to_Control = ratio6, percent_change = 100 * (ratio6 - 1))
+```
+
+```{r Q6-c-Diet-classification-by-batch}
+# Q6-c. Diet classification by batch
+# In-sample check only
+batch_rule <- ifelse(meta$batch == "A", "Control", "Fiber")
+table(Observed = meta$diet, Batch_rule = batch_rule)
+c(correct = sum(batch_rule == meta$diet), total = nrow(meta),
+  proportion = mean(batch_rule == meta$diet))
+
+# Q6 tables
+dir.create(file.path(work, "Q6"), recursive = TRUE, showWarnings = FALSE)
+write.csv(data.frame(Fiber_to_Control = ratio6, percent_change = 100 * (ratio6 - 1)),
+          file.path(work, "Q6/Q6_relative_load.csv"), row.names = FALSE)
+write.csv(data.frame(correct = sum(batch_rule == meta$diet), total = nrow(meta),
+                     in_sample_proportion = mean(batch_rule == meta$diet)),
+          file.path(work, "Q6/Q6_batch_rule.csv"), row.names = FALSE)
+```
+
+```{r Results-tables}
+# Results tables
+dir.create("tables", showWarnings = FALSE)
+main <- c("Q1/Table1_diet_by_batch.csv", "Q2/Table2_alpha_diversity.csv",
+          "Q2/Table3_richness_models.csv", "Q4/Table4_PERMANOVA.csv",
+          "Q4/Table5_unweighted_UniFrac_rarefaction.csv", "Q5/Table6_family_differential_abundance.csv")
+stopifnot(all(file.copy(file.path(work, main), "tables", overwrite = TRUE)))
+extra <- setdiff(list.files(work, recursive = TRUE), main)
+stopifnot(length(extra) == 52)
+zip::zip(zipfile = normalizePath("tables") |> file.path("Supporting_tables.zip"),
+         files = extra, root = work, include_directories = FALSE, mode = "mirror")
+```
